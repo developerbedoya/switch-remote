@@ -1,10 +1,10 @@
 #!/usr/bin/env -S dotnet --
 // Moves the git repository in the current directory to another git server.
 //
-//   ./switch-remote.cs -d github.com [-p | -P]
-//   dotnet switch-remote.cs -- -d github.com [-p | -P]
+//   ./switch-remote.cs -d github.com [-p|--private | -P|--public]
+//   dotnet switch-remote.cs -- -d github.com [-p|--private | -P|--public]
 //
-// Keep the "--" in the second form: without it, dotnet takes -p as its own option.
+// Keep the "--" in the second form: without it, dotnet takes -p and -h as its own options.
 //
 // 1. Reads the repository name from the current remote (normally "origin").
 // 2. Makes sure you are authenticated on the destination, asking if you are not.
@@ -23,11 +23,21 @@ using System.Text;
 using System.Text.Json.Nodes;
 
 const string Usage = """
-    Usage: dotnet switch-remote.cs -- -d <destination-server> [-p | -P]
+    Usage:
+      ./switch-remote.cs -d <destination-server> [-p|--private | -P|--public]
+      dotnet switch-remote.cs -- -d <destination-server> [-p|--private | -P|--public]
 
-      -d              Destination git server, e.g. github.com
+    The "--" is required when running through dotnet. Without it, dotnet takes
+    options such as -p and -h as its own.
+
+    Options:
+      -d <server>     Destination git server, e.g. github.com (required)
       -p, --private   Create the new repository as private (default)
       -P, --public    Create the new repository as public
+      -h, --help      Show this help
+
+    The visibility only applies when the repository is created. An existing
+    repository is left as it is.
     """;
 
 try
