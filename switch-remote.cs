@@ -1,11 +1,15 @@
 #!/usr/bin/env -S dotnet --
 // Moves the git repository in the current directory to another git server.
 //
-//   dotnet switch-remote.cs -d github.com
+//   ./switch-remote.cs -d github.com [-p | -P]
+//   dotnet switch-remote.cs -- -d github.com [-p | -P]
+//
+// Keep the "--" in the second form: without it, dotnet takes -p as its own option.
 //
 // 1. Reads the repository name from the current remote (normally "origin").
 // 2. Makes sure you are authenticated on the destination, asking if you are not.
-// 3. Creates the destination repository (private) if it does not exist.
+// 3. Creates the destination repository if it does not exist: private by default
+//    or with -p/--private, public with -P/--public.
 // 4. Pushes all local branches and tags. It never force-pushes.
 // 5. Only then points the remote at the new server.
 //
@@ -18,7 +22,13 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json.Nodes;
 
-const string Usage = "Usage: dotnet switch-remote.cs -d <destination-server>   (e.g. -d github.com)";
+const string Usage = """
+    Usage: dotnet switch-remote.cs -- -d <destination-server> [-p | -P]
+
+      -d              Destination git server, e.g. github.com
+      -p, --private   Create the new repository as private (default)
+      -P, --public    Create the new repository as public
+    """;
 
 try
 {
@@ -27,10 +37,32 @@ try
         Console.WriteLine(Usage);
         return 0;
     }
-    if (args is not ["-d", var destination])
+
+    string? destination = null;
+    bool? isPrivate = null;
+    for (var i = 0; i < args.Length; i++)
+    {
+        switch (args[i])
+        {
+            case "-d" when destination is null && i + 1 < args.Length:
+                destination = args[++i];
+                break;
+            case "-p" or "--private" when isPrivate is not false:
+                isPrivate = true;
+                break;
+            case "-P" or "--public" when isPrivate is not true:
+                isPrivate = false;
+                break;
+            case "-p" or "--private" or "-P" or "--public":
+                throw new AppException("Choose either --private or --public, not both.");
+            default:
+                throw new AppException($"Unexpected argument '{args[i]}'.\n\n{Usage}");
+        }
+    }
+    if (destination is null)
         throw new AppException(Usage);
 
-    await SwitchRemote(ParseServer(destination));
+    await SwitchRemote(ParseServer(destination), isPrivate);
     return 0;
 }
 catch (AppException e)
@@ -47,7 +79,7 @@ catch (TaskCanceledException)
 }
 return 1;
 
-static async Task SwitchRemote(Uri server)
+static async Task SwitchRemote(Uri server, bool? isPrivate)
 {
     // --- Source: the local repository ---
     if (!Exec("git", ["rev-parse", "--git-dir"]).Ok)
@@ -92,7 +124,7 @@ static async Task SwitchRemote(Uri server)
     var (login, credential) = await Authenticate(http, server, isGitHub);
     Console.WriteLine($"Authenticated on {server.Host} as {login}.");
 
-    var repo = await FindOrCreateRepo(http, login, name, defaultBranch);
+    var repo = await FindOrCreateRepo(http, login, name, defaultBranch, isPrivate);
     var (newUrl, gitAuth) = ChooseUrl(repo, credential, PrefersSsh(isGitHub, oldUrl));
 
     // --- Push first, switch afterwards ---
@@ -239,29 +271,35 @@ static async Task EnsureGitea(HttpClient http, Uri server)
         throw new AppException($"{server.Host} is not github.com and does not look like a Gitea/Forgejo server.");
 }
 
-static async Task<JsonObject> FindOrCreateRepo(HttpClient http, string login, string name, string? defaultBranch)
+static async Task<JsonObject> FindOrCreateRepo(
+    HttpClient http, string login, string name, string? defaultBranch, bool? isPrivate)
 {
     var path = $"repos/{Uri.EscapeDataString(login)}/{Uri.EscapeDataString(name)}";
     var (status, body) = await Send(http, HttpMethod.Get, path);
     if (status == HttpStatusCode.OK && body is not null)
     {
         Console.WriteLine($"Repository {login}/{name} already exists.");
+        if (isPrivate is not null && (bool?)body["private"] is { } current && current != isPrivate)
+            Console.Error.WriteLine($"Warning: it is {Visibility(current)}, and this app does not change existing repositories.");
         return body;
     }
     // A redirect means the repository was renamed, so the name itself is free.
     if (status != HttpStatusCode.NotFound && (int)status is < 300 or >= 400)
         throw ApiError($"look up {login}/{name}", status, body);
 
-    var request = new JsonObject { ["name"] = name, ["private"] = true };
+    var makePrivate = isPrivate ?? true;
+    var request = new JsonObject { ["name"] = name, ["private"] = makePrivate };
     if (defaultBranch is not null)
         request["default_branch"] = defaultBranch; // used by Gitea, ignored by GitHub
     (status, body) = await Send(http, HttpMethod.Post, "user/repos", request);
     if (status != HttpStatusCode.Created || body is null)
         throw ApiError($"create {login}/{name}", status, body);
 
-    Console.WriteLine($"Created private repository {login}/{name}.");
+    Console.WriteLine($"Created {Visibility(makePrivate)} repository {login}/{name}.");
     return body;
 }
+
+static string Visibility(bool isPrivate) => isPrivate ? "private" : "public";
 
 static async Task<(HttpStatusCode Status, JsonObject? Body)> Send(
     HttpClient http, HttpMethod method, string path, JsonObject? content = null)
